@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "codebase-gardener",
+  "displayName": "Codebase Gardener",
+  "version": "0.1.0",
+  "description": "Spot recurring bugs in merged PRs. With your approval, turn one into a regression check and a small draft PR.",
+  "author": {"name": "semantic-craft"},
+  "repository": "https://github.com/semantic-craft/codebase-gardener",
+  "license": "MIT",
+  "keywords": ["maintenance", "regression-testing", "code-hygiene"],
+  "extensions": {"com.google.antigravity": {}}
+}

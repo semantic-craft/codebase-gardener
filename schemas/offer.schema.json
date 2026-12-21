@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codebase-gardener.local/schemas/offer.schema.json",
+  "title": "Codebase Gardener Weekly Offer Payload",
+  "type": "object",
+  "required": ["schema_version", "offer_id", "window_id", "generated_at", "budget", "nonce", "repos"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "offer_id": { "type": "string", "minLength": 1 },
+    "window_id": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "minLength": 1 },
+    "nonce": { "type": "string", "minLength": 12 },
+    "budget": {
+      "type": "object",
+      "required": ["tier", "probe_status"],
+      "additionalProperties": true,
+      "properties": {
+        "tier": { "enum": ["normal", "low", "dry-run"] },
+        "probe_status": { "enum": ["ok", "degraded", "unavailable", "override"] },
+        "reset_time": { "type": ["string", "null"] }
+      }
+    },
+    "repos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "repo_id", "local_status", "offered_head_sha", "delta_prs", "active_rejections"],
+        "additionalProperties": false,
+        "properties": {
+          "index": { "type": "integer", "minimum": 1 },
+          "repo_id": { "type": "string" },
+          "local_status": { "enum": ["online", "local_offline", "unconfigured"] },
+          "offered_head_sha": { "type": ["string", "null"] },
+          "branch_protected": { "type": ["boolean", "null"] },
+          "delta_prs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["number", "title_wrapped", "merged_at", "files"],
+              "additionalProperties": false,
+              "properties": {
+                "number": { "type": "integer" },
+                "title_wrapped": { "type": "string" },
+                "body_excerpt_wrapped": { "type": "string" },
+                "merged_at": { "type": ["string", "null"] },
+                "files": { "type": "array", "items": { "type": "string" } },
+                "signals": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          },
+          "active_rejections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["prohibited_mechanism", "short_rationale"],
+              "additionalProperties": false,
+              "properties": {
+                "pr_number": { "type": ["integer", "null"] },
+                "prohibited_mechanism": { "type": "string" },
+                "short_rationale": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "display_name": "Weekly garden offer",
+  "description": "Check the local schedule and quota before preparing a read-only offer.",
+  "builtin": "schedule",
+  "arguments": [
+    {
+      "key": "heartbeat_cron",
+      "description": "Hourly heartbeat. Configure the weekly window with setup-schedule.",
+      "string_arg": {"default_value": "CRON_TZ=Asia/Shanghai 0 * * * *"}
+    }
+  ],
+  "args": ["${heartbeat_cron}", "python3", "${PLUGIN_ROOT}/scripts/gardener.py", "watch-tick"],
+  "restart_policy": "always",
+  "agent_permissions": {"access_grants": []}
+}

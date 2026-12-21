@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/check
+scripts/check-e2e
+python3 tests/scan_secrets.py
+if [[ -f scripts/deploy-local.sh && -f plugin/plugin.json ]]; then
+    home=$(mktemp -d)
+    trap 'rm -rf "$home"' EXIT
+    env -i HOME="$home" PATH="$PATH" bash scripts/deploy-local.sh
+    dest="$home/.gemini/config/plugins/codebase-gardener"
+    [[ -d "$dest" && ! -L "$dest" && -f "$dest/plugin.json" ]]
+fi
+if command -v deslop-please >/dev/null; then
+    for workspace in plugin/scripts plugin/hooks tests; do
+        (cd "$workspace" && deslop-please --lang python)
+    done
+fi

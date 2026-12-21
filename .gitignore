@@ -1,0 +1,8 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.scratch/
+.venv/
+node_modules/
+.artideck/.state/

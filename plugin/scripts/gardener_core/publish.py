@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -121,8 +123,15 @@ def publish(repo, args):
         if args.dry_run:
             return {"status": "audited", "head_sha": tip, "auto_merge": False}
         target = destination(src, repo["repo_id"])
-        credentials = ("with-secrets", "--keys", "GH_TOKEN", "--")
-        remote = credentials if target.startswith("https://") else ()
+        token = os.environ.get("GH_TOKEN") or None
+        credentials = (
+            ()
+            if token or not shutil.which("with-secrets")
+            else ("with-secrets", "--keys", "GH_TOKEN", "--")
+        )
+        is_https = target.startswith("https://")
+        remote = credentials if is_https else ()
+        remote_token = token if is_https else None
         transport = (
             *remote,
             "git",
@@ -134,7 +143,10 @@ def publish(repo, args):
             "credential.helper=!gh auth git-credential",
         )
         ref = "refs/heads/" + repo["default_branch"]
-        if run(*transport, "ls-remote", "--refs", target, ref, cwd=staging) != base + "\t" + ref:
+        if (
+            run(*transport, "ls-remote", "--refs", target, ref, cwd=staging, gh_token=remote_token)
+            != base + "\t" + ref
+        ):
             raise Denied("remote base drift")
         run(
             *transport,
@@ -143,6 +155,7 @@ def publish(repo, args):
             target,
             tip + ":refs/heads/" + branch,
             cwd=staging,
+            gh_token=remote_token,
         )
         url = run(
             *credentials,
@@ -162,6 +175,7 @@ def publish(repo, args):
             "-",
             body=body,
             cwd=staging,
+            gh_token=token,
         )
     match = re.fullmatch(
         r"https://github\.com/" + re.escape(repo["repo_id"]) + r"/pull/([1-9]\d*)/?", url, re.IGNORECASE

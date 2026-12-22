@@ -101,9 +101,11 @@ class Sandbox(unittest.TestCase):
             name = os.path.basename(cmd[0])
             if name not in ("gh", "agy", "agentapi"):
                 return original(cmd, **kwargs)
+            stdin_data = kwargs.get("input")
+            stdin_text = stdin_data.decode() if isinstance(stdin_data, bytes) else (stdin_data or "")
             output = StringIO()
             try:
-                with redirect_stdout(output):
+                with patch.object(sys, "stdin", StringIO(stdin_text)), redirect_stdout(output):
                     endpoint(name, list(cmd[1:]))
             except SystemExit as exc:
                 raise subprocess.CalledProcessError(exc.code, cmd) from exc

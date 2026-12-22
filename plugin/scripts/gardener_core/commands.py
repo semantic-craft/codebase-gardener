@@ -2,7 +2,7 @@ import os
 import subprocess
 
 
-def run(*args, cwd=None, timeout=30, body=None, raw=False):
+def run(*args, cwd=None, timeout=30, body=None, raw=False, gh_token=None):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -24,6 +24,8 @@ def run(*args, cwd=None, timeout=30, body=None, raw=False):
             )
         )
     }
+    if gh_token:
+        env["GH_TOKEN"] = gh_token
     env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", GH_PROMPT_DISABLED="1")
     result = subprocess.run(
         args, cwd=cwd, env=env, input=body, capture_output=True, timeout=timeout, check=True

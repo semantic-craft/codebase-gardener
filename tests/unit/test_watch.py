@@ -1,7 +1,94 @@
-from support import REPO, Sandbox, pr
+import subprocess
+from unittest.mock import patch
+
+from gardener_core import state, watch
+from support import MON, REPO, Sandbox, pr
 
 
 class Watch(Sandbox):
+    def test_clean_merge_advances_watermark_without_dispatch(self):
+        self.cli("setup-repo", "--repo", REPO)
+        self.cli("setup-schedule", "--weekday", "mon", "--time", "09:00", "--timezone", "UTC")
+        self.fixture("prs", [pr(title="Update release notes")])
+        result = self.tick()
+        self.assertEqual((result["status"], result["offers"], result["llm_calls"]), ("clean", 0, 0))
+        self.assertFalse(self.calls("agentapi"))
+        mark = self.read()["repos"][0]["watermark"]
+        self.assertEqual(mark["last_checked_at"], MON)
+        self.assertEqual(mark["last_head_sha"], "a" * 40)
+        self.assertEqual(mark["last_merged_pr"], 7)
+
+    def test_chinese_signals_exclude_clean_tail(self):
+        self.setup_repo()
+        self.fixture(
+            "prs",
+            [
+                pr(1, "提取重复工具"),
+                pr(2, "重复函数"),
+                pr(3, "删除重复代码"),
+                pr(4, "忽略检查"),
+                pr(5, "关闭告警"),
+                pr(6, "忽略 LINT"),
+                pr(7, "临时绕过"),
+                pr(8, "复制修复"),
+                dict(pr(9, "修复解析"), body="同类Bug"),
+                pr(10, "更新文档", "2030-01-06T12:00:00Z"),
+            ],
+        )
+        offer = self.tick()["offer"]
+        delta = offer["repos"][0]["delta_prs"]
+        self.assertEqual([d["number"] for d in delta], list(range(1, 10)))
+        self.assertEqual(
+            [d["signals"] for d in delta],
+            [["duplicate-helpers"]] * 3 + [["lint-suppression"]] * 3 + [["repeated-workaround"]] * 3,
+        )
+        self.assertIn("UNTRUSTED_PR_DATA_" + offer["nonce"], delta[-1]["body_excerpt_wrapped"])
+        self.assertEqual(len(self.calls("agentapi")), 1)
+        self.assertEqual(self.read()["repos"][0]["watermark"]["last_merged_pr"], 10)
+
+    def test_compacted_offer_advances_past_clean_tail(self):
+        self.setup_repo()
+        rows = [dict(pr(i), body="文" * 600) for i in range(1, 41)]
+        self.fixture("prs", rows + [pr(41, "Docs", "2030-01-06T12:00:00Z")])
+        result = self.tick()
+        self.assertFalse(result["partial"])
+        self.assertEqual(len(result["offer"]["repos"][0]["delta_prs"]), 40)
+        self.assertEqual(self.read()["repos"][0]["watermark"]["last_merged_pr"], 41)
+
+    def test_stale_session_replaced_once(self):
+        s = {"watch_session": {"conversation_id": "old"}}
+        failed = subprocess.CalledProcessError(1, "send-message")
+        with patch.object(watch, "run", side_effect=[failed, '{"conversation_id":"fresh"}']) as run:
+            watch.dispatch(s, {"generated_at": MON})
+        send, create = run.call_args_list
+        self.assertEqual(send.args[1:3], ("send-message", "old"))
+        self.assertEqual(create.args[1:], ("new-conversation", send.args[-1]))
+        self.assertEqual(s["watch_session"], {"conversation_id": "fresh", "updated_at": MON})
+
+    def test_failed_replacement_propagates_and_rolls_back_session(self):
+        old = {"conversation_id": "old", "updated_at": MON}
+        with state.edit() as s:
+            s["watch_session"] = old
+        failed = subprocess.CalledProcessError(1, "send-message")
+        replacement = subprocess.CalledProcessError(2, "new-conversation")
+        with patch.object(watch, "run", side_effect=[failed, replacement]) as run:
+            with self.assertRaises(subprocess.CalledProcessError) as error, state.edit() as s:
+                watch.dispatch(s, {"generated_at": MON})
+        self.assertIs(error.exception, replacement)
+        self.assertEqual([c.args[1] for c in run.call_args_list], ["send-message", "new-conversation"])
+        self.assertIsNone(s.get("watch_session"))
+        self.assertEqual(s["repos"], [])
+        self.assertEqual(self.read()["watch_session"], old)
+
+    def test_missing_binary_and_timeout_preserve_session_without_retry(self):
+        for failure in (FileNotFoundError(), subprocess.TimeoutExpired("send-message", 30)):
+            s = {"watch_session": {"conversation_id": "old"}}
+            with self.subTest(failure=failure), patch.object(watch, "run", side_effect=failure) as run:
+                with self.assertRaises(type(failure)):
+                    watch.dispatch(s, {"generated_at": MON})
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(s["watch_session"], {"conversation_id": "old"})
+
     def test_upsert_baseline_and_reuse(self):
         self.fixture("prs", [pr(99, when="2020-01-01T00:00:00Z")])
         self.setup_repo()

@@ -2,18 +2,29 @@
 """Advisory PreToolUse only. No opinion is an empty stdout."""
 
 import json
-import os
 import re
 import sys
 
 
 def command(event):
+    call = event.get("toolCall")
+    if call is not None:
+        name = call.get("name") or call.get("toolName")
+        fields = call.get("args") or call.get("arguments") or call.get("input")
+    else:
+        name = event.get("tool_name")
+        fields = event.get("tool_input")
+
     profile = event.get("tool_profile") or {}
     if profile.get("name") == "shell":
-        return profile["input"]["command"]
-    if event.get("tool_name") in {"run_command", "bash", "shell", "terminal", "exec_command"}:
-        fields = event["tool_input"]
-        return next((fields[k] for k in ("CommandLine", "command", "cmd", "script") if fields.get(k)), None)
+        cmd = profile["input"]["command"]
+        if not isinstance(fields, dict):
+            fields = profile["input"]
+    elif name in {"run_command", "bash", "shell", "terminal", "exec_command", "shell_command"}:
+        cmd = next((fields[k] for k in ("CommandLine", "command", "cmd", "script") if fields.get(k)), None)
+    else:
+        return None, "."
+    return cmd, fields.get("workdir", fields.get("Cwd", fields.get("cwd", ".")))
 
 
 def target(tokens):
@@ -35,8 +46,8 @@ def target(tokens):
 
 
 def deny(event):
-    cmd = command(event)
-    if not cmd or len(cmd) > 16384:
+    cmd, workdir = command(event)
+    if not isinstance(cmd, str) or not cmd or len(cmd) > 16384:
         return False
     import shlex
 
@@ -57,7 +68,12 @@ def deny(event):
 
     path = directory() / "state.json"
     repos = json.loads(path.read_bytes())["repos"] if path.exists() else []
-    cwd = Path(event.get("cwd") or os.getcwd()).resolve()
+    session = event.get("cwd", ".")
+    if not all(isinstance(d, str) and 0 < len(d) <= 4096 for d in (session, workdir)):
+        return False
+    cwd = (Path(session) / workdir).resolve()
+    if not cwd.is_dir():
+        return False
     root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
     local = next((r for r in repos if root and r.get("local_path") == str(root)), None)
     if pr:

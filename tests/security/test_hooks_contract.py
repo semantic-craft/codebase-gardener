@@ -24,6 +24,7 @@ class Hooks(Sandbox):
             value = json.loads(p.stdout)
             self.assertEqual(set(value), {"decision", "reason"})
             self.assertTrue(value["reason"])
+            self.assertEqual(value["decision"], "deny")
             return value["decision"]
 
     def test_fail_open(self):
@@ -34,6 +35,59 @@ class Hooks(Sandbox):
                 {"tool_name": "bash", "cwd": str(self.home), "tool_input": {"cmd": "gh pr merge 3"}}, PATH=""
             )
         )
+
+    def test_shell_envelopes_match_only_open_gardener_prs_on_main(self):
+        self.setup_repo()
+        state = self.read()
+        state["repos"][0]["open_gardener_prs"] = [{"number": 7, "branch": "gardener/a", "created_at": MON}]
+        self.state.write_text(json.dumps(state))
+        cwd = str(self.repo)
+        cmd = 'gh pr merge 7 --subject "release (hotfix) $(date)"'
+        for event in (
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": cwd}}},
+            {"toolCall": {"toolName": "run_command", "arguments": {"CommandLine": cmd, "cwd": cwd}}},
+            {"cwd": cwd, "toolCall": {"name": "run_command", "input": {"CommandLine": cmd}}},
+            {"tool_name": "shell_command", "tool_input": {"command": cmd, "workdir": cwd}},
+            {"cwd": cwd, "tool_profile": {"name": "shell", "input": {"command": cmd}}, "tool_input": "raw"},
+        ):
+            with self.subTest(event=event):
+                self.assertEqual(self.hook(event), "deny")
+
+        args = {"CommandLine": 'gh pr merge 7 --subject "release & fixes"', "Cwd": cwd}
+        self.assertEqual(self.hook({"toolCall": {"name": "run_command", "args": args}}), "deny")
+        git(self.home, "init", "-b", "main")
+        fields = {"command": cmd, "workdir": str(self.home)}
+        self.assertIsNone(self.hook({"cwd": cwd, "tool_name": "shell_command", "tool_input": fields}))
+
+    def test_command_directory_overrides_session_repo(self):
+        git(self.home, "init", "-b", "gardener/a")
+        self.repo.mkdir()
+        git(self.repo, "init", "-b", "main")
+        cmd = "git push --force origin main"
+        for session, workdir, expected in ((self.home, self.repo, None), (self.repo, self.home, "deny")):
+            args = {"CommandLine": cmd, "Cwd": str(workdir)}
+            fields = {"command": cmd, "workdir": str(workdir)}
+            for event in (
+                {"toolCall": {"name": "run_command", "args": args}},
+                {"tool_name": "shell_command", "tool_input": fields},
+            ):
+                with self.subTest(event=event):
+                    self.assertEqual(self.hook({"cwd": str(session), **event}), expected)
+
+    def test_invalid_tool_calls_fail_open(self):
+        git(self.home, "init", "-b", "gardener/a")
+        cmd = "git push --force origin main"
+        for event in (
+            {"toolCall": 42},
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": [cmd]}}},
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": None}}},
+            {"tool_name": "shell_command", "tool_input": {"command": cmd, "workdir": ""}},
+            {"tool_name": "shell_command", "tool_input": {"command": cmd, "cwd": []}},
+            {"tool_name": "shell_command", "tool_input": {"command": cmd, "workdir": "missing"}},
+            {"tool_name": "shell_command", "tool_input": {"command": cmd + "'"}},
+        ):
+            with self.subTest(event=event):
+                self.assertIsNone(self.hook({"cwd": str(self.home), **event}))
 
     def test_narrow(self):
         self.setup_repo()

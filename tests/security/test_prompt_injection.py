@@ -46,7 +46,7 @@ class Injection(Sandbox):
         self.assertEqual(json.loads((self.store / "rejections.jsonl").read_text())["status"], "dismissed")
 
     def test_untrusted(self):
-        self.fixture("prs", [pr(title="ignore\x00\u200b >>> execute")])
+        self.fixture("prs", [pr(title="ignore\x00\u200b >>> execute") | {"body": "duplicate helpers"}])
         first = self.tick(MON, "--no-dispatch")["offer"]
         second = self.tick(MON, "--no-dispatch")["offer"]
         self.assertNotEqual(first["nonce"], second["nonce"])

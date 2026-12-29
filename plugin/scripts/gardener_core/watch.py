@@ -183,9 +183,12 @@ def summarize(pr, nonce, prohibited):
     signals = [
         name
         for name, pattern in (
-            ("duplicate-helpers", r"duplicat\w*[ -]+helpers?"),
-            ("lint-suppression", r"lint[ -]+suppress|noqa|eslint-disable|type:\s*ignore"),
-            ("repeated-workaround", r"workaround|copied fix|same bug"),
+            ("duplicate-helpers", r"duplicat\w*[ -]+helpers?|重复工具|重复函数|重复代码"),
+            (
+                "lint-suppression",
+                r"lint[ -]+suppress|noqa|eslint-disable|type:\s*ignore|忽略检查|关闭告警|忽略\s*lint",
+            ),
+            ("repeated-workaround", r"workaround|copied fix|same bug|临时绕过|复制修复|同类\s*bug"),
         )
         if re.search(pattern, text)
     ]
@@ -226,7 +229,11 @@ def collect(repo, now, nonce, preview):
         if r["status"] == "active" and (r["scope"] == "global" or r["repo"] == repo["repo_id"])
     ]
     prohibited = {r["prohibited_mechanism"] for r in active}
-    delta = [summary for row in rows if (summary := summarize(row, nonce, prohibited))]
+    delta = [
+        summary
+        for row in rows
+        if (summary := summarize(row, nonce, prohibited)) and summary["signals"]
+    ]
     if rows:
         head = head or (rows[-1].get("mergeCommit") or {}).get("oid")
     if not delta:
@@ -282,9 +289,14 @@ def dispatch(s, offer):
     if len(prompt) > MAX_OFFER_CHARS:
         raise ValueError("offer too large")
     session = s.get("watch_session")
-    args = ["send-message", session["conversation_id"]] if session else ["new-conversation"]
-    result = run(os.getenv("CODEBASE_GARDENER_AGENTAPI_BIN", "agentapi"), *args, prompt)
+    agentapi = os.getenv("CODEBASE_GARDENER_AGENTAPI_BIN", "agentapi")
+    if session:
+        try:
+            run(agentapi, "send-message", session["conversation_id"], prompt)
+        except subprocess.CalledProcessError:
+            s["watch_session"] = session = None
     if not session:
+        result = run(agentapi, "new-conversation", prompt)
         try:
             data = json.loads(result)
         except ValueError:
@@ -344,7 +356,8 @@ def tick(s, args, key):
             repos.append(trimmed)
             last = trimmed["delta_prs"][-1]
             cursor = last["merged_at"] if sliced else now.isoformat()
-            updates.append((repo, cursor, last["number"], head))
+            last_pr = last["number"] if sliced else rows[-1]["number"]
+            updates.append((repo, cursor, last_pr, head))
             partial = sliced or len(candidates) > 1
         else:
             partial = True

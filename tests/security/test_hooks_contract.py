@@ -1,7 +1,10 @@
 import json
 import os
+import runpy
 import subprocess
 import sys
+from io import BytesIO, TextIOWrapper
+from unittest.mock import patch
 
 from support import HOOK, MON, ROOT, Sandbox, git
 
@@ -10,8 +13,11 @@ class Hooks(Sandbox):
     def hook(self, payload, **overrides):
         if isinstance(payload, dict):
             payload = json.dumps(payload).encode()
+        config = json.loads((ROOT / "plugin/hooks.json").read_text())
+        args = config["hooks"]["PreToolUse"][0]["args"]
+        self.assertEqual(args[:-1], ["-S", "-B"])
         p = subprocess.run(
-            [sys.executable, str(HOOK)],
+            [sys.executable, *(arg.replace("${PLUGIN_ROOT}", str(ROOT / "plugin")) for arg in args)],
             input=payload,
             check=False,
             capture_output=True,
@@ -26,6 +32,77 @@ class Hooks(Sandbox):
             self.assertTrue(value["reason"])
             self.assertEqual(value["decision"], "deny")
             return value["decision"]
+
+    def test_large_file_calls_skip_json_unless_disabled(self):
+        should_decode = runpy.run_path(str(HOOK))["should_decode"]
+        for tool in ("write_file", "read_file"):
+            payload = json.dumps(
+                {"cwd": "/tmp/codebase-gardener", "tool_name": tool, "tool_input": {"content": "git push"}}
+            ).encode()
+            payload = payload.replace(b'"git push"', b'"git push ' + b"x" * (262143 - len(payload)) + b'"')
+            self.assertIsNone(self.hook(payload))
+            self.assertIsNone(self.hook(payload, CODEBASE_GARDENER_NO_FAST_HOOK="1"))
+            self.assertIsNone(self.hook(payload + b" "))
+            for disabled in ("0", "1", "0"):
+                with self.subTest(tool=tool, disabled=disabled), patch.dict(
+                    os.environ, CODEBASE_GARDENER_NO_FAST_HOOK=disabled
+                ), patch.object(sys, "stdin", TextIOWrapper(BytesIO(payload))), patch(
+                    "json.loads", wraps=json.loads
+                ) as loads:
+                    self.assertEqual(should_decode(payload), disabled == "1")
+                    runpy.run_path(str(HOOK), run_name="__main__")
+                    self.assertEqual(loads.call_count, int(disabled))
+
+    def test_guarded_commands_with_and_without_fast_hook(self):
+        git(self.home, "init", "-b", "gardener/a")
+        cwd = str(self.home)
+        events = [
+            {"tool_name": "shell_command", "tool_input": {"command": "gh pr merge 7"}},
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "gh --repo a/b pr edit 7 --auto"}}},
+            {"tool_name": "bash", "tool_input": {"cmd": "gh repo delete"}},
+            {"tool_name": "shell", "tool_input": {"script": "git push -f origin main"}},
+            {"tool_name": "terminal", "tool_input": {"command": "git push --force origin main"}},
+            {"tool_name": "exec_command", "tool_input": {"cmd": "git push --force-with-lease origin main"}},
+            {"tool_profile": {"name": "shell", "input": {"command": "git push origin +HEAD:main"}}},
+            {"tool_name": "bash", "tool_input": {"cmd": "g''h pr m''erge 7"}},
+        ]
+        payloads = [json.dumps({"cwd": cwd, **event}).encode() for event in events]
+        payloads.append(payloads[0].replace(b"sh", br"\u0073h").replace(b"g", br"\u0067").replace(b"merge", br"\u006derge"))
+        payloads.append(payloads[2].decode().encode("utf-16"))
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.hook(payload), "deny")
+                self.assertEqual(self.hook(payload, CODEBASE_GARDENER_NO_FAST_HOOK="1"), "deny")
+
+    def test_merge_at_json_decoding_boundaries(self):
+        git(self.home, "init", "-b", "gardener/a")
+        # CPython 3.9.6 accepts 993 arrays inside tool_input at module scope.
+        nested = b"[" * 993 + b"0" + b"]" * 993
+        event = {
+            "cwd": str(self.home),
+            "tool_name": "shell_command",
+            "tool_input": {"command": "gh pr merge 7", "extra": None},
+        }
+        template = json.dumps(event).encode()
+        for extra in (nested, b"9" * 4300, b"9" * 4301):
+            payload = template.replace(b"null", extra)
+            for disabled in ("0", "1"):
+                with self.subTest(size=len(extra), disabled=disabled):
+                    decision = self.hook(
+                        payload, CODEBASE_GARDENER_NO_FAST_HOOK=disabled, PYTHONINTMAXSTRDIGITS="5000"
+                    )
+                    self.assertEqual(decision, "deny")
+        self.setup_repo()
+        state = self.read()
+        state["repos"][0]["open_gardener_prs"] = [{"number": 7, "branch": "gardener/a", "created_at": MON}]
+        raw_state = json.dumps(state).replace('"created_at"', '"big": ' + "9" * 4301 + ', "created_at"')
+        self.state.write_text(raw_state)
+        long_pr = {"cwd": str(self.repo), "tool_name": "shell_command", "tool_input": {"command": "gh pr merge " + "0" * 4300 + "7"}}
+        for disabled in ("0", "1"):
+            self.assertEqual(
+                self.hook(long_pr, CODEBASE_GARDENER_NO_FAST_HOOK=disabled, PYTHONINTMAXSTRDIGITS="5000"),
+                "deny",
+            )
 
     def test_fail_open(self):
         for data in (b"{", b"a" * 2097152, {"tool_name": "bash", "tool_input": 42}):

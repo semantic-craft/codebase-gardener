@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Advisory PreToolUse only. No opinion is an empty stdout."""
 
-import json
-import re
+import os
 import sys
+
+SHELL_TOOLS = ("run_command", "bash", "shell", "terminal", "exec_command", "shell_command")
+# Shell quoting can split command tokens, but the tool/profile name must survive
+# unless JSON escapes or UTF-16/32 encoding hide it.
+MARKERS = (br"\u", b"\0", *(name.encode() for name in SHELL_TOOLS))
 
 
 def command(event):
@@ -20,7 +24,7 @@ def command(event):
         cmd = profile["input"]["command"]
         if not isinstance(fields, dict):
             fields = profile["input"]
-    elif name in {"run_command", "bash", "shell", "terminal", "exec_command", "shell_command"}:
+    elif name in SHELL_TOOLS:
         cmd = next((fields[k] for k in ("CommandLine", "command", "cmd", "script") if fields.get(k)), None)
     else:
         return None, "."
@@ -28,6 +32,8 @@ def command(event):
 
 
 def target(tokens):
+    import re
+
     repo = None
     number = None
     args = iter(tokens)
@@ -61,6 +67,7 @@ def deny(event):
     )
     if not (pr or delete or push):
         return False
+    import json
     from pathlib import Path
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -99,10 +106,22 @@ def deny(event):
     return True
 
 
+def should_decode(payload):
+    return len(payload) <= 262144 and (
+        os.environ.get("CODEBASE_GARDENER_NO_FAST_HOOK") == "1"
+        or any(marker in payload for marker in MARKERS)
+    )
+
+
 if __name__ == "__main__":
     try:
         payload = sys.stdin.buffer.read(262145)
-        if len(payload) <= 262144 and deny(json.loads(payload)):
-            print(json.dumps({"decision": "deny", "reason": "Gardener changes require manual review."}))
+        if should_decode(payload):
+            import json
+
+            # An extra call frame lowers the JSON nesting limit on Python 3.9.
+            event = json.loads(payload)
+            if deny(event):
+                print(json.dumps({"decision": "deny", "reason": "Gardener changes require manual review."}))
     except Exception:  # noqa: BLE001 - 1.1.0 hooks must fail open
         sys.exit(0)
